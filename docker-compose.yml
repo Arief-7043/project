@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: obs_user
+      POSTGRES_PASSWORD: obs_pass
+      POSTGRES_DB: observability
+    ports: ["5432:5432"]
+    volumes:
+      - ./infra/sql/init.sql:/docker-entrypoint-initdb.d/init.sql
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: services/ingestion/Dockerfile
+    environment: &common_env
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_DSN: postgresql+psycopg://obs_user:obs_pass@postgres:5432/observability
+      JWT_SECRET: supersecret
+    depends_on: [redis]
+    ports: ["8001:8001"]
+
+  stream_processor:
+    build:
+      context: .
+      dockerfile: services/stream_processor/Dockerfile
+    environment: *common_env
+    depends_on: [redis, postgres]
+
+  ml_anomaly:
+    build:
+      context: .
+      dockerfile: services/ml_anomaly/Dockerfile
+    environment: *common_env
+    depends_on: [redis]
+    ports: ["8003:8003"]
+
+  alerting:
+    build:
+      context: .
+      dockerfile: services/alerting/Dockerfile
+    environment: *common_env
+    depends_on: [redis, postgres]
+    ports: ["8004:8004"]
+
+  api_gateway:
+    build:
+      context: .
+      dockerfile: services/api_gateway/Dockerfile
+    environment: *common_env
+    depends_on: [postgres, redis]
+    ports: ["8000:8000"]
