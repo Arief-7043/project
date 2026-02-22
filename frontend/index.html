@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enterprise Observability Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+  <style>
+    body { background:#0b1220; color:#e2e8f0; font-family:Inter,sans-serif; margin:0; }
+    .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; padding:12px; }
+    .card { background:#111b2e; border:1px solid #1e293b; border-radius:8px; padding:12px; }
+    .charts { display:grid; grid-template-columns:2fr 1fr; gap:12px; padding:12px; }
+    #timeseries,#heatmap,#timeline,#topology { height:280px; }
+    .panel { margin:12px; }
+    table { width:100%; border-collapse: collapse; }
+    td,th{ border-bottom:1px solid #334155; padding:8px; }
+  </style>
+</head>
+<body>
+  <div class="grid" id="kpis"></div>
+  <div class="charts">
+    <div class="card"><div id="timeseries"></div></div>
+    <div class="card"><div id="heatmap"></div></div>
+    <div class="card"><div id="timeline"></div></div>
+    <div class="card"><div id="topology"></div></div>
+  </div>
+  <div class="panel card">
+    <h3>Active Alert Prioritization</h3>
+    <table id="alerts"></table>
+    <h3>Real-time Log Viewer</h3>
+    <pre id="logs"></pre>
+  </div>
+<script>
+const token = localStorage.getItem('token');
+const headers = {Authorization: `Bearer ${token}`};
+
+async function refresh() {
+  const [kpiRes, tsRes, alertRes, logsRes] = await Promise.all([
+    fetch('/dashboard/kpis',{headers}),
+    fetch('/dashboard/timeseries?service=payments',{headers}),
+    fetch('/dashboard/alerts',{headers}),
+    fetch('/stream/logs',{headers}),
+  ]);
+
+  const kpi = await kpiRes.json();
+  document.getElementById('kpis').innerHTML = [
+    ['Avg Latency', kpi.metrics.avg_latency],
+    ['Avg CPU', kpi.metrics.avg_cpu],
+    ['Health Score', kpi.metrics.avg_health],
+    ['Data Points', kpi.metrics.total_points],
+  ].map(([k,v])=>`<div class='card'><h4>${k}</h4><h2>${v}</h2></div>`).join('');
+
+  const ts = await tsRes.json();
+  echarts.init(document.getElementById('timeseries')).setOption({
+    darkMode:true,
+    tooltip:{trigger:'axis'},
+    legend:{data:['latency','cpu','health']},
+    xAxis:{type:'category', data:ts.points.map(p=>p.ts)},
+    yAxis:{type:'value'},
+    dataZoom:[{type:'inside'},{type:'slider'}],
+    series:[
+      {name:'latency', type:'line', data:ts.points.map(p=>p.latency_ms), smooth:true},
+      {name:'cpu', type:'line', data:ts.points.map(p=>p.cpu), smooth:true},
+      {name:'health', type:'line', data:ts.points.map(p=>p.health_score), smooth:true}
+    ]
+  });
+
+  echarts.init(document.getElementById('heatmap')).setOption({
+    darkMode:true,
+    xAxis:{type:'category', data:ts.points.map((_,i)=>i)},
+    yAxis:{type:'category', data:['density']},
+    visualMap:{min:0,max:5,show:false},
+    series:[{type:'heatmap', data:ts.points.map((p,i)=>[i,0,Math.max(0,p.latency_ms/100)])}]
+  });
+
+  echarts.init(document.getElementById('timeline')).setOption({
+    darkMode:true,
+    xAxis:{type:'time'}, yAxis:{type:'category', data:['INFO','WARNING','CRITICAL']},
+    series:[{type:'scatter', data:(await alertRes.clone().json()).alerts.map(a=>[a.ts,a.severity,a.score])}]
+  });
+
+  echarts.init(document.getElementById('topology')).setOption({
+    darkMode:true,
+    series:[{type:'graph', layout:'force', roam:true,
+      data:[{name:'gateway'},{name:'ingestion'},{name:'processor'},{name:'ml'},{name:'alerting'}],
+      links:[{source:'gateway',target:'ingestion'},{source:'ingestion',target:'processor'},{source:'processor',target:'ml'},{source:'ml',target:'alerting'}]
+    }]
+  });
+
+  const alerts = await alertRes.json();
+  document.getElementById('alerts').innerHTML = `<tr><th>Service</th><th>Severity</th><th>Message</th></tr>` + alerts.alerts.slice(0,8).map(a=>`<tr><td>${a.service}</td><td>${a.severity}</td><td>${a.message}</td></tr>`).join('');
+
+  const logs = await logsRes.json();
+  document.getElementById('logs').textContent = logs.logs.join('\n');
+}
+setInterval(refresh,2000); refresh();
+</script>
+</body>
+</html>
